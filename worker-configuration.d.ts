@@ -8,7 +8,10 @@ declare namespace Cloudflare {
 	interface Env {
 	}
 }
-interface Env extends Cloudflare.Env {}
+interface Env extends Cloudflare.Env {
+    USER_ACCOUNT: string;
+    USER_PASSWORD: string;
+}
 
 // Begin runtime types
 /*! *****************************************************************************
@@ -13548,3 +13551,4 @@ declare abstract class WorkflowInstance {
         payload: unknown;
     }): Promise<void>;
 }
+

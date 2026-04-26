@@ -1,40 +1,110 @@
-/**
- * Welcome to Cloudflare Workers!
- *
- * This is a template for a Scheduled Worker: a Worker that can run on a
- * configurable interval:
- * https://developers.cloudflare.com/workers/platform/triggers/cron-triggers/
- *
- * - Run `npm run dev` in your terminal to start a development server
- * - Run `curl "http://localhost:8787/__scheduled?cron=*+*+*+*+*"` to see your Worker in action
- * - Run `npm run deploy` to publish your Worker
- *
- * Bind resources to your Worker in `wrangler.jsonc`. After adding bindings, a type definition for the
- * `Env` object can be regenerated with `npm run cf-typegen`.
- *
- * Learn more at https://developers.cloudflare.com/workers/
- */
+export interface Env {
+	USER_ACCOUNT: string;
+	USER_PASSWORD: string;
+}
 
 export default {
-	async fetch(req) {
-		const url = new URL(req.url);
-		url.pathname = '/__scheduled';
-		url.searchParams.append('cron', '* * * * *');
-		return new Response(`To test the scheduled handler, ensure you have used the "--test-scheduled" then try running "curl ${url.href}".`);
+	// 1. 定時觸發 (由 wrangler.jsonc 中的 cron 決定)
+	async scheduled(event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
+		console.log("開始執行定時簽到任務...");
+		const result = await doSignIn(env);
+		console.log(result.message);
 	},
 
-	// The scheduled handler is invoked at the interval set in our wrangler.jsonc's
-	// [[triggers]] configuration.
-	async scheduled(event, env, ctx): Promise<void> {
-		// A Cron Trigger can make requests to other endpoints on the Internet,
-		// publish to a Queue, query a D1 Database, and much more.
-		//
-		// We'll keep it simple and make an API call to a Cloudflare API:
-		let resp = await fetch('https://api.cloudflare.com/client/v4/ips');
-		let wasSuccessful = resp.ok ? 'success' : 'fail';
-
-		// You could store this result in KV, write to a D1 Database, or publish to a Queue.
-		// In this template, we'll just log the result:
-		console.log(`trigger fired at ${event.cron}: ${wasSuccessful}`);
+	// 2. 手動觸發 (造訪 Worker 網址即可測試)
+	async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+		const result = await doSignIn(env);
+		return new Response(JSON.stringify(result, null, 4), {
+			headers: { "Content-Type": "application/json; charset=utf-8" },
+		});
 	},
-} satisfies ExportedHandler<Env>;
+};
+
+/**
+ * 核心簽到邏輯
+ */
+async function doSignIn(env: Env) {
+	const userAgent = 'Bahadroid (https://www.gamer.com.tw/)';
+	
+	try {
+		// --- 第一步：登入並獲取 BAHARUNE Cookie ---
+		const loginFormData = new URLSearchParams();
+		loginFormData.append('uid', env.USER_ACCOUNT);
+		loginFormData.append('passwd', env.USER_PASSWORD);
+		loginFormData.append('vcode', '7045');
+
+		const loginResp = await fetch('https://api.gamer.com.tw/mobile_app/user/v3/do_login.php', {
+			method: 'POST',
+			headers: {
+				'User-Agent': userAgent,
+				'Cookie': 'ckAPP_VCODE=7045',
+				'Content-Type': 'application/x-www-form-urlencoded',
+			},
+			body: loginFormData,
+		});
+
+		// 獲取 Cookie (BAHARUNE)
+		const setCookie = loginResp.headers.get('set-cookie') || '';
+		const runeMatch = setCookie.match(/BAHARUNE=([^;]+)/);
+		const rune = runeMatch ? runeMatch[1] : null;
+
+		if (!rune) {
+			return {
+				success: false,
+				message: '登入失敗：未能取得 BAHARUNE。請檢查帳號密碼，並確認已關閉兩步驟驗證。',
+				timestamp: new Date().toLocaleString(),
+			};
+		}
+
+		const cookieHeader = `BAHARUNE=${rune}`;
+
+		// --- 第二步：獲取 CSRF Token ---
+		const tokenResp = await fetch('https://www.gamer.com.tw/ajax/get_csrf_token.php', {
+			headers: {
+				'User-Agent': userAgent,
+				'Cookie': cookieHeader,
+			},
+		});
+		const token = await tokenResp.text();
+
+		if (!token) {
+			return {
+				success: false,
+				message: '登入成功但無法取得 CSRF Token。',
+				timestamp: new Date().toLocaleString(),
+			};
+		}
+
+		// --- 第三步：執行簽到 ---
+		const signInFormData = new URLSearchParams();
+		signInFormData.append('action', '1');
+		signInFormData.append('token', token);
+
+		const signInResp = await fetch('https://www.gamer.com.tw/ajax/signin.php', {
+			method: 'POST',
+			headers: {
+				'User-Agent': userAgent,
+				'Cookie': cookieHeader,
+				'Content-Type': 'application/x-www-form-urlencoded',
+			},
+			body: signInFormData,
+		});
+
+		const result: any = await signInResp.json();
+		const msg = result.error ? result.error.message : '每日簽到已達成';
+
+		return {
+			success: true,
+			message: msg,
+			details: result,
+			timestamp: new Date().toLocaleString(),
+		};
+
+	} catch (error: any) {
+		return {
+			success: false,
+			message: `程式執行異常: ${error.message}`,
+			timestamp: new Date().toLocaleString(),
+		};
+	}
+}
